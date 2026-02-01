@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>被动收入追踪器 - 月目标 ¥90,000</title>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <link rel="stylesheet" href="style.css">
+    <style>
+        .auth-container { max-width: 400px; margin: 100px auto; padding: 30px; background: white; border-radius: 16px; box-shadow: 0 4px 20px rgba(0,0,0,0.1); }
+        .auth-container h2 { text-align: center; margin-bottom: 20px; color: #667eea; }
+        .auth-tabs { display: flex; margin-bottom: 20px; }
+        .auth-tab { flex: 1; padding: 10px; text-align: center; cursor: pointer; border: none; background: #f3f4f6; }
+        .auth-tab:first-child { border-radius: 8px 0 0 8px; }
+        .auth-tab:last-child { border-radius: 0 8px 8px 0; }
+        .auth-tab.active { background: #667eea; color: white; }
+        .auth-error { color: #ef4444; font-size: 14px; margin-bottom: 15px; text-align: center; }
+        .auth-success { color: #10b981; font-size: 14px; margin-bottom: 15px; text-align: center; }
+        .user-info { display: flex; align-items: center; gap: 10px; }
+        .user-email { font-size: 14px; color: rgba(255,255,255,0.9); }
+        .logout-btn { padding: 6px 12px; background: rgba(255,255,255,0.2); border: none; border-radius: 6px; color: white; cursor: pointer; font-size: 12px; }
+        .logout-btn:hover { background: rgba(255,255,255,0.3); }
+        .loading-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(255,255,255,0.9); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+        .loading-spinner { width: 40px; height: 40px; border: 4px solid #e5e7eb; border-top-color: #667eea; border-radius: 50%; animation: spin 1s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+    <div id="app">
+        <!-- 加载中 -->
+        <div class="loading-overlay" v-if="loading">
+            <div class="loading-spinner"></div>
+        </div>
+
+        <!-- 登录/注册页面 -->
+        <div class="auth-container" v-if="!user && !loading">
+            <h2>被动收入追踪器</h2>
+            <div class="auth-tabs">
+                <button class="auth-tab" :class="{active: authMode === 'login'}" @click="authMode = 'login'">登录</button>
+                <button class="auth-tab" :class="{active: authMode === 'register'}" @click="authMode = 'register'">注册</button>
+            </div>
+            <div class="auth-error" v-if="authError">{{ authError }}</div>
+            <div class="auth-success" v-if="authSuccess">{{ authSuccess }}</div>
+            <div class="form-group">
+                <label>邮箱</label>
+                <input class="input" type="email" v-model="authEmail" placeholder="your@email.com">
+            </div>
+            <div class="form-group">
+                <label>密码</label>
+                <input class="input" type="password" v-model="authPassword" placeholder="至少6位密码" @keyup.enter="handleAuth">
+            </div>
+            <button class="btn btn-primary" style="width:100%;" @click="handleAuth" :disabled="authLoading">
+                {{ authLoading ? '处理中...' : (authMode === 'login' ? '登录' : '注册') }}
+            </button>
+        </div>
+
+        <!-- 主应用 -->
+        <div class="container" v-if="user && !loading">
+            <div class="header">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+                    <h1>被动收入追踪器</h1>
+                    <div class="user-info">
+                        <span class="user-email">{{ user.email }}</span>
+                        <button class="logout-btn" @click="logout">退出</button>
+                    </div>
+                </div>
+                <p>目标：每月被动收入 ¥90,000（日均 ¥3,000）</p>
+                <div class="goal-progress">
+                    <div class="goal-progress-bar" :style="{width: goalProgress + '%'}"></div>
+                </div>
+                <div class="goal-text">
+                    <span>当前月收入: ¥{{ currentMonthIncome.toLocaleString() }}</span>
+                    <span>{{ goalProgress.toFixed(1) }}% 完成</span>
+                    <span>目标: ¥90,000</span>
+                </div>
+                <div class="pie-chart-container" v-if="projects.length > 0 && currentMonthIncome > 0">
+                    <div class="pie-chart" :style="{background: pieChartGradient}"></div>
+                    <div class="pie-legend">
+                        <div class="legend-item" v-for="(item, index) in projectIncomeData" :key="item.id">
+                            <span class="legend-color" :style="{background: pieColors[index % pieColors.length]}"></span>
+                            <span class="legend-text">{{ item.name }}</span>
+                            <span class="legend-value">¥{{ item.income.toLocaleString() }} ({{ item.percent }}%)</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="income-summary">
+                    <div class="income-stat">
+                        <div class="income-stat-value">¥{{ currentMonthIncome.toLocaleString() }}</div>
+                        <div class="income-stat-label">本月被动收入</div>
+                    </div>
+                    <div class="income-stat">
+                        <div class="income-stat-value">¥{{ dailyAverageIncome.toLocaleString() }}</div>
+                        <div class="income-stat-label">日均收入</div>
+                    </div>
+                    <div class="income-stat">
+                        <div class="income-stat-value">{{ recordDays }}</div>
+                        <div class="income-stat-label">已记录天数</div>
+                    </div>
+                    <div class="income-stat">
+                        <div class="income-stat-value">¥{{ todayIncome.toLocaleString() }}</div>
+                        <div class="income-stat-label">今日收入</div>
+                    </div>
+                </div>
+                <div class="quick-income-btn">
+                    <button class="btn btn-success" @click="showAddIncome = true">+ 记录今日收入</button>
+                </div>
+            </div>
+
+            <div class="tabs">
+                <button class="tab" :class="{active: currentView === 'daily'}" @click="currentView = 'daily'">今日任务</button>
+                <button class="tab" :class="{active: currentView === 'weekly'}" @click="currentView = 'weekly'">本周计划</button>
+                <button class="tab" :class="{active: currentView === 'monthly'}" @click="currentView = 'monthly'">月度总览</button>
+                <button class="tab" :class="{active: currentView === 'projects'}" @click="currentView = 'projects'">项目管理</button>
+                <button class="tab" :class="{active: currentView === 'timeLog'}" @click="currentView = 'timeLog'">时间记录</button>
+            </div>
+
+            <!-- 今日任务视图 -->
+            <div v-if="currentView === 'daily'" class="cards">
+                <div class="card">
+                    <h3>今日推荐任务 ({{ todayDate }})</h3>
+                    <div v-if="recommendedTasks.length === 0" class="empty-state">请先在「本周计划」中添加计划</div>
+                    <div v-for="task in recommendedTasks" :key="task.id" class="task-item" :class="[{completed: task.completed}, 'priority-' + task.priority]">
+                        <input type="checkbox" class="task-checkbox" v-model="task.completed" @change="updateTaskStatus(task)">
+                        <span class="priority-tag" :class="task.priority">{{ task.priority === 'high' ? '高' : task.priority === 'low' ? '低' : '中' }}</span>
+                        <span class="task-text">{{ task.text }}</span>
+                        <span class="task-project">{{ getProjectName(task.projectId) }}</span>
+                    </div>
+                </div>
+                <div class="card">
+                    <h3>自定义任务 <button class="btn btn-primary btn-sm" @click="showAddTask = true">+ 添加</button></h3>
+                    <div v-if="customTodayTasks.length === 0" class="empty-state">暂无自定义任务</div>
+                    <div v-for="task in customTodayTasks" :key="task.id" class="task-item" :class="{completed: task.completed}">
+                        <input type="checkbox" class="task-checkbox" v-model="task.completed" @change="updateTaskStatus(task)">
+                        <span class="task-text">{{ task.text }}</span>
+                        <span class="task-project">{{ getProjectName(task.projectId) }}</span>
+                        <button class="btn btn-danger btn-sm" @click="deleteTask(task.id)">删除</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 本周计划视图 -->
+            <div v-if="currentView === 'weekly'" class="cards">
+                <div class="card" style="grid-column: span 2;">
+                    <h3>本周计划 <button class="btn btn-primary btn-sm" @click="showAddWeeklyPlan = true">+ 添加计划</button></h3>
+                    <div v-if="currentWeekPlans.length === 0" class="empty-state">添加本周要完成的计划，系统会自动分配到每日任务</div>
+                    <div v-for="plan in currentWeekPlans" :key="plan.id" class="plan-item">
+                        <div class="plan-header">
+                            <span class="plan-text">{{ plan.text }}</span>
+                            <div>
+                                <span class="task-project">{{ getProjectName(plan.projectId) }}</span>
+                                <button class="btn btn-sm" @click="editPlan(plan, 'weekly')">编辑</button>
+                                <button class="btn btn-danger btn-sm" @click="deletePlan(plan.id, 'weekly')">删除</button>
+                            </div>
+                        </div>
+                        <div class="plan-meta">
+                            <span>优先级: {{ plan.priority === 'high' ? '高' : plan.priority === 'low' ? '低' : '中' }}</span>
+                            <span>预计: {{ plan.estimatedHours }}小时</span>
+                            <span>频率: {{ plan.frequency === 'daily' ? '每天' : plan.frequency === 'once' ? '一次性' : '多次' }}</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 月度总览视图 -->
+            <div v-if="currentView === 'monthly'" class="cards">
+                <div class="card">
+                    <h3>本月收入统计</h3>
+                    <div class="stats-grid">
+                        <div class="stat-item"><div class="stat-value">¥{{ currentMonthIncome.toLocaleString() }}</div><div class="stat-label">本月收入</div></div>
+                        <div class="stat-item"><div class="stat-value">¥{{ (90000 - currentMonthIncome).toLocaleString() }}</div><div class="stat-label">距目标差额</div></div>
+                        <div class="stat-item"><div class="stat-value">¥{{ dailyTarget.toLocaleString() }}</div><div class="stat-label">日均需达成</div></div>
+                        <div class="stat-item"><div class="stat-value">{{ daysRemaining }}</div><div class="stat-label">本月剩余天数</div></div>
+                    </div>
+                </div>
+                <div class="card">
+                    <h3>本月计划 <button class="btn btn-primary btn-sm" @click="showAddMonthlyPlan = true">+ 添加</button></h3>
+                    <div v-if="currentMonthPlans.length === 0" class="empty-state">添加本月目标计划</div>
+                    <div v-for="plan in currentMonthPlans" :key="plan.id" class="plan-item">
+                        <div class="plan-header">
+                            <span class="plan-text">{{ plan.text }}</span>
+                            <div>
+                                <span class="task-project">{{ getProjectName(plan.projectId) }}</span>
+                                <button class="btn btn-sm" @click="editPlan(plan, 'monthly')">编辑</button>
+                                <button class="btn btn-danger btn-sm" @click="deletePlan(plan.id, 'monthly')">删除</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="card" style="grid-column: span 2;">
+                    <h3>收入记录 <button class="btn btn-success btn-sm" @click="showAddIncome = true">+ 记录收入</button></h3>
+                    <div v-if="monthlyIncomeRecords.length === 0" class="empty-state">本月还没有收入记录</div>
+                    <div v-for="record in monthlyIncomeRecords" :key="record.id" class="task-item">
+                        <span class="task-text">{{ record.description }}</span>
+                        <span class="project-income">+¥{{ record.amount.toLocaleString() }}</span>
+                        <span class="task-project">{{ record.date }} | {{ getProjectName(record.projectId) }}</span>
+                        <button class="btn btn-danger btn-sm" @click="deleteIncome(record.id)">删除</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 项目管理视图 -->
+            <div v-if="currentView === 'projects'" class="cards">
+                <div class="card" style="grid-column: span 2;">
+                    <h3>被动收入项目（按时薪排序）<button class="btn btn-primary btn-sm" @click="showAddProject = true">+ 添加项目</button></h3>
+                    <div v-if="projects.length === 0" class="empty-state">还没有项目，点击上方按钮添加</div>
+                    <div v-for="(project, index) in projectsWithROI" :key="project.id" class="project-item">
+                        <div class="project-header">
+                            <span class="project-name">{{ project.name }}
+                                <span class="ranking-badge" v-if="index === 0 && project.hourlyRate > 0">最高产出</span>
+                                <span class="potential-badge" :class="'potential-' + (project.potential || 'medium')">{{ project.potential === 'high' ? '高潜力' : project.potential === 'low' ? '低潜力' : '中潜力' }}</span>
+                            </span>
+                            <div>
+                                <span class="type-tag">{{ project.type }}</span>
+                                <button class="btn btn-sm" @click="editProject(project)">编辑</button>
+                                <button class="btn btn-danger btn-sm" @click="deleteProject(project.id)">删除</button>
+                            </div>
+                        </div>
+                        <p class="project-desc">{{ project.description }}</p>
+                        <div class="project-stats">
+                            <div class="project-stat"><div class="project-stat-value">¥{{ project.hourlyRate }}/h</div><div class="project-stat-label">时薪产出</div></div>
+                            <div class="project-stat"><div class="project-stat-value">{{ project.totalHours.toFixed(1) }}h</div><div class="project-stat-label">本月投入</div></div>
+                            <div class="project-stat"><div class="project-stat-value">¥{{ project.monthlyIncome.toLocaleString() }}</div><div class="project-stat-label">本月收入</div></div>
+                        </div>
+                        <div class="progress-bar"><div class="progress-fill" :style="{width: Math.min(100, project.targetPercent) + '%'}"></div></div>
+                        <div class="project-footer"><span>目标完成: {{ project.targetPercent }}%</span><span>月目标: ¥{{ project.monthlyTarget.toLocaleString() }}</span></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 时间记录视图 -->
+            <div v-if="currentView === 'timeLog'" class="cards">
+                <div class="card" style="grid-column: span 2;">
+                    <h3>时间记录 <button class="btn btn-primary btn-sm" @click="showAddTimeLog = true">+ 记录时间</button></h3>
+                    <div v-if="timeLogs.length === 0" class="empty-state">记录你在每个项目上花费的时间</div>
+                    <div v-for="log in recentTimeLogs" :key="log.id" class="task-item">
+                        <span class="task-text">{{ log.description || '工作时间' }}</span>
+                        <span class="time-badge">{{ log.hours }}小时</span>
+                        <span class="task-project">{{ log.date }} | {{ getProjectName(log.projectId) }}</span>
+                        <button class="btn btn-danger btn-sm" @click="deleteTimeLog(log.id)">删除</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 弹窗们 -->
+            <div class="modal" v-if="showAddTask" @click.self="showAddTask = false">
+                <div class="modal-content">
+                    <div class="modal-header"><h3>添加自定义任务</h3><button class="close-btn" @click="showAddTask = false">&times;</button></div>
+                    <div class="form-group"><label>任务内容</label><input class="input" v-model="newTask.text" placeholder="输入任务内容"></div>
+                    <div class="form-group"><label>关联项目</label><select class="input" v-model="newTask.projectId"><option value="">不关联项目</option><option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option></select></div>
+                    <button class="btn btn-primary" @click="addTask" style="width:100%;">添加</button>
+                </div>
+            </div>
+
+            <div class="modal" v-if="showAddWeeklyPlan" @click.self="showAddWeeklyPlan = false">
+                <div class="modal-content">
+                    <div class="modal-header"><h3>添加本周计划</h3><button class="close-btn" @click="showAddWeeklyPlan = false">&times;</button></div>
+                    <div class="form-group"><label>计划内容</label><input class="input" v-model="newPlan.text" placeholder="例如：完成课程第3章"></div>
+                    <div class="form-group"><label>关联项目</label><select class="input" v-model="newPlan.projectId"><option value="">不关联项目</option><option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option></select></div>
+                    <div class="form-group"><label>优先级</label><select class="input" v-model="newPlan.priority"><option value="high">高 - 必须完成</option><option value="medium">中 - 尽量完成</option><option value="low">低 - 有空再做</option></select></div>
+                    <div class="form-group"><label>预计时间(小时)</label><input class="input" type="number" v-model="newPlan.estimatedHours" placeholder="2"></div>
+                    <div class="form-group"><label>执行频率</label><select class="input" v-model="newPlan.frequency"><option value="daily">每天都做</option><option value="multiple">本周多次</option><option value="once">一次性任务</option></select></div>
+                    <button class="btn btn-primary" @click="addWeeklyPlan" style="width:100%;">添加</button>
+                </div>
+            </div>
+
+            <div class="modal" v-if="showAddMonthlyPlan" @click.self="showAddMonthlyPlan = false">
+                <div class="modal-content">
+                    <div class="modal-header"><h3>添加本月计划</h3><button class="close-btn" @click="showAddMonthlyPlan = false">&times;</button></div>
+                    <div class="form-group"><label>计划内容</label><input class="input" v-model="newMonthlyPlan.text" placeholder="例如：上线新产品"></div>
+                    <div class="form-group"><label>关联项目</label><select class="input" v-model="newMonthlyPlan.projectId"><option value="">不关联项目</option><option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option></select></div>
+                    <button class="btn btn-primary" @click="addMonthlyPlan" style="width:100%;">添加</button>
+                </div>
+            </div>
+
+            <div class="modal" v-if="showAddProject" @click.self="showAddProject = false">
+                <div class="modal-content">
+                    <div class="modal-header"><h3>{{ editingProject ? '编辑项目' : '添加项目' }}</h3><button class="close-btn" @click="showAddProject = false; editingProject = null;">&times;</button></div>
+                    <div class="form-group"><label>项目名称</label><input class="input" v-model="newProject.name" placeholder="例如：在线课程"></div>
+                    <div class="form-group"><label>项目类型</label><select class="input" v-model="newProject.type"><option value="数字产品">数字产品销售</option><option value="广告联盟">广告/联盟收入</option><option value="投资理财">投资理财收入</option><option value="订阅服务">软件/订阅服务</option></select></div>
+                    <div class="form-group"><label>项目描述</label><input class="input" v-model="newProject.description" placeholder="简单描述这个项目"></div>
+                    <div class="form-group"><label>月收入目标 (¥)</label><input class="input" type="number" v-model="newProject.monthlyTarget" placeholder="10000"></div>
+                    <div class="form-group"><label>潜力值评估</label><select class="input" v-model="newProject.potential"><option value="high">高潜力 - 增长空间大</option><option value="medium">中潜力 - 稳定发展</option><option value="low">低潜力 - 接近天花板</option></select></div>
+                    <button class="btn btn-primary" @click="saveProject" style="width:100%;">{{ editingProject ? '保存' : '添加' }}</button>
+                </div>
+            </div>
+
+            <div class="modal" v-if="showAddIncome" @click.self="showAddIncome = false">
+                <div class="modal-content">
+                    <div class="modal-header"><h3>记录收入</h3><button class="close-btn" @click="showAddIncome = false">&times;</button></div>
+                    <div class="form-group"><label>金额 (¥)</label><input class="input" type="number" v-model="newIncome.amount" placeholder="1000"></div>
+                    <div class="form-group"><label>来源项目</label><select class="input" v-model="newIncome.projectId"><option value="">选择项目</option><option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option></select></div>
+                    <div class="form-group"><label>描述</label><input class="input" v-model="newIncome.description" placeholder="例如：课程销售"></div>
+                    <div class="form-group"><label>日期</label><input class="input" type="date" v-model="newIncome.date"></div>
+                    <button class="btn btn-success" @click="addIncome" style="width:100%;">记录</button>
+                </div>
+            </div>
+
+            <div class="modal" v-if="showAddTimeLog" @click.self="showAddTimeLog = false">
+                <div class="modal-content">
+                    <div class="modal-header"><h3>记录时间</h3><button class="close-btn" @click="showAddTimeLog = false">&times;</button></div>
+                    <div class="form-group"><label>项目</label><select class="input" v-model="newTimeLog.projectId"><option value="">选择项目</option><option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option></select></div>
+                    <div class="form-group"><label>时长 (小时)</label><input class="input" type="number" step="0.5" v-model="newTimeLog.hours" placeholder="2"></div>
+                    <div class="form-group"><label>描述 (可选)</label><input class="input" v-model="newTimeLog.description" placeholder="做了什么"></div>
+                    <div class="form-group"><label>日期</label><input class="input" type="date" v-model="newTimeLog.date"></div>
+                    <button class="btn btn-primary" @click="addTimeLog" style="width:100%;">记录</button>
+                </div>
+            </div>
+
+            <div class="modal" v-if="showEditPlan" @click.self="showEditPlan = false">
+                <div class="modal-content">
+                    <div class="modal-header"><h3>编辑计划</h3><button class="close-btn" @click="showEditPlan = false">&times;</button></div>
+                    <div class="form-group"><label>计划内容</label><input class="input" v-model="editingPlanData.text"></div>
+                    <div class="form-group"><label>关联项目</label><select class="input" v-model="editingPlanData.projectId"><option value="">不关联项目</option><option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option></select></div>
+                    <div class="form-group" v-if="editingPlanType === 'weekly'"><label>优先级</label><select class="input" v-model="editingPlanData.priority"><option value="high">高</option><option value="medium">中</option><option value="low">低</option></select></div>
+                    <div class="form-group" v-if="editingPlanType === 'weekly'"><label>预计时间(小时)</label><input class="input" type="number" v-model="editingPlanData.estimatedHours"></div>
+                    <div class="form-group" v-if="editingPlanType === 'weekly'"><label>执行频率</label><select class="input" v-model="editingPlanData.frequency"><option value="daily">每天都做</option><option value="multiple">本周多次</option><option value="once">一次性任务</option></select></div>
+                    <button class="btn btn-primary" @click="savePlanEdit" style="width:100%;">保存</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <script src="app-online.js"></script>
+</body>
+</html>
